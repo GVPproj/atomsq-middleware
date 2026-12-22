@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.20)
+project(AtomSQMiddleware LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall;-Wextra;-Wpedantic>")
+
+add_library(sq_hardware src/hardware/MidiTransport.cpp src/hardware/Panel.cpp)
+target_include_directories(sq_hardware PUBLIC src)
+enable_testing()
+add_executable(test-panel tests/panel.cpp)
+target_include_directories(test-panel PRIVATE tools)
+target_link_libraries(test-panel PRIVATE sq_hardware)
+add_test(NAME panel COMMAND test-panel)
+
+add_library(sq_chords src/instrument/ChordEngine.cpp)
+target_include_directories(sq_chords PUBLIC src)
+add_executable(test-chords tests/chords.cpp)
+target_link_libraries(test-chords PRIVATE sq_chords)
+add_test(NAME chords COMMAND test-chords)
+
+add_library(sq_instrument src/instrument/Chords.cpp)
+target_link_libraries(sq_instrument PUBLIC sq_chords)
+add_executable(test-instrument tests/instrument.cpp)
+target_link_libraries(test-instrument PRIVATE sq_instrument)
+add_test(NAME instrument COMMAND test-instrument)
+
+add_library(sq_session src/hardware/SongSession.cpp)
+target_link_libraries(sq_session PUBLIC sq_instrument sq_hardware)
+add_executable(test-session tests/session.cpp)
+target_link_libraries(test-session PRIVATE sq_session)
+add_test(NAME session COMMAND test-session)
+
+if(APPLE)
+  add_executable(sq-usb tools/usb.cpp)
+  target_link_libraries(sq-usb PRIVATE "-framework IOKit" "-framework CoreFoundation")
+
+  add_library(sq_midi src/platform/CoreMidi.cpp src/platform/Packets.cpp)
+  target_link_libraries(sq_midi PUBLIC sq_hardware "-framework CoreMIDI" "-framework CoreFoundation")
+  add_library(sq_player src/platform/Player.cpp src/platform/Control.cpp)
+  target_link_libraries(sq_player PUBLIC sq_midi sq_session)
+  option(SQ_BUILD_APP "Build the ATOM SQ Middleware menu bar app (Ninja, macOS 13+)" OFF)
+  if(SQ_BUILD_APP)
+    enable_language(OBJCXX)
+    # CMake's Swift compiler check only accepts a single architecture.
+    set(slices "${CMAKE_OSX_ARCHITECTURES}")
+    set(CMAKE_OSX_ARCHITECTURES "${CMAKE_SYSTEM_PROCESSOR}")
+    enable_language(Swift)
+    set(CMAKE_OSX_ARCHITECTURES "${slices}")
+    unset(slices)
+    add_subdirectory(app)
+  endif()
+
+  add_executable(test-player tests/player.cpp)
+  target_link_libraries(test-player PRIVATE sq_player)
+  add_test(NAME player COMMAND test-player)
+
+  add_executable(test-control tests/control.cpp)
+  target_link_libraries(test-control PRIVATE sq_player)
+  add_test(NAME control COMMAND test-control)
+  set_tests_properties(control PROPERTIES TIMEOUT 10)
+
+  add_executable(sq-play tools/play.cpp)
+  target_link_libraries(sq-play PRIVATE sq_player)
+  add_executable(sq-diag tools/diag.cpp)
+  target_link_libraries(sq-diag PRIVATE sq_midi)
+
+  # Run explicitly: creates a temporary private MIDI endpoint.
+  add_executable(sq-loopback tests/loopback.cpp)
+  target_link_libraries(sq-loopback PRIVATE sq_midi)
+
+  add_executable(test-midi tests/midi.cpp)
+  target_link_libraries(test-midi PRIVATE sq_midi)
+  add_test(NAME midi COMMAND test-midi)
+  add_test(NAME clock-dry-run COMMAND sq-diag clock --dry-run)
+  set_tests_properties(clock-dry-run PROPERTIES PASS_REGULAR_EXPRESSION "SIM F8.*SIM F8"
+    FAIL_REGULAR_EXPRESSION "SIM (8F|F0|FA|FB|FC|FF)")
+  add_test(NAME pad-dry-run COMMAND sq-diag pad --dry-run)
+  set_tests_properties(pad-dry-run PROPERTIES PASS_REGULAR_EXPRESSION
+    "SIM 8F 00 7F.*SIM 91 24 7F.*SIM 92 24 00.*SIM 93 24 00.*SIM 90 24 7F.*SIM 8F 00 00")
+endif()
